@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+python-multipart
+pydantic
+google-genai
+python-dotenv
+pypdf
+openpyxl
+reportlab>=4.2,<5
+Pillow>=10,<13
