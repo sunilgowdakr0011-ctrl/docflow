@@ -897,7 +897,7 @@ def _docflow_flexible_products(text):
     body = re.split(r"(?im)^\s*Totals\s*:", body, maxsplit=1)[0]
     body = re.sub(r"(?im)^\s*(?:--- PAGE \d+ ---|Commercial InvoiceFOR CUSTOMS USE ONLY)\s*$", "", body)
     row = re.compile(
-        r"(?m)^\s*(?P<position>\d+)\s*\n"
+        r"(?m)^[ \t]*(?P<position>\d+)(?:[^\S\n]*\n[ \t]*|[ \t]+(?=\S))"
         r"(?P<description>(?:(?!\n\s*\d+\s*\n|Material\s*:).)+?)"
         r"\s+Material\s*:\s*(?P<material>.*?)"
         r"\s+(?P<weight>\d+(?:\.\d+)?)\s+(?P<hs>\d{6,12})"

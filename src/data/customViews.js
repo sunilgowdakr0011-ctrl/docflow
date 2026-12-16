@@ -1946,7 +1946,7 @@
           class="label center signature"
           colspan="3"
         >
-          SIGNATURE OF EXPORTER/ STAMP
+          <span style=position:relative;display:inline-block><span style=position:absolute;bottom:100%;left:0;right:0;text-align:center;white-space:nowrap>SUNIL R GOWDA</span>SIGNATURE OF EXPORTER/ STAMP</span>
         </td>
 
       </tr>

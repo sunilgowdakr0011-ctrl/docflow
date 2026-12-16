@@ -12,8 +12,6 @@ from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from google import genai
-from google.genai import types
 from pydantic import BaseModel, Field
 from pypdf import PdfReader
 from starlette.background import BackgroundTask
@@ -40,6 +38,7 @@ from local_invoice_parser import (
     parse_invoice_locally,
     local_result_is_complete,
 )
+from local_layout_parser import recover_invoice, known_complete
 
 
 # ============================================================
@@ -560,95 +559,6 @@ class ExtractedData(BaseModel):
 
 
 # ============================================================
-# GEMINI FALLBACK PROMPT
-#
-# Gemini is NOT used for normal supported invoices.
-# It is used only when local parsing fails.
-# ============================================================
-
-GEMINI_FALLBACK_PROMPT = """
-You are the fallback invoice extraction engine for DocPort.
-
-Read the attached commercial/export invoice PDF carefully.
-
-Extract only information explicitly visible in the document.
-
-Never invent or assume missing values.
-
-Return null for absent or uncertain values.
-
-Keep these parties separate:
-
-- exporter / shipper
-- importer
-- consignee / ship-to
-- sold-to
-
-Extract every visible product line in its original order.
-
-For every product keep these fields separate:
-
-- part_number
-- description
-- material
-- net_weight_kg
-- hs_code
-- india_hsn
-- country_of_origin
-- quantity
-- currency_symbol
-- unit_price
-- position_price
-
-Do not duplicate product descriptions.
-
-Preserve material grades correctly.
-
-Keep product net weight separate from package/gross shipment weight.
-
-Do not calculate missing prices, exchange rates, AWB numbers,
-Shipping Bill numbers or other missing fields.
-
-bank.code means Bank AD Code only.
-
-SWIFT/BIC must go only into bank.swift_code.
-
-IFSC must go only into bank.ifsc.
-
-Do not choose Excel cells.
-
-Do not create or redesign Excel.
-
-DocPort's existing Excel mapping system handles workbook generation.
-"""
-
-
-# ============================================================
-# GEMINI CLIENT
-# ============================================================
-
-
-def get_gemini_client():
-
-    api_key = os.getenv(
-        "GEMINI_API_KEY"
-    )
-
-    if not api_key:
-
-        raise HTTPException(
-            status_code=500,
-            detail=(
-                "GEMINI_API_KEY is not configured."
-            ),
-        )
-
-    return genai.Client(
-        api_key=api_key
-    )
-
-
-# ============================================================
 # LOCAL PDF TEXT EXTRACTION
 #
 # ZERO GEMINI TOKENS
@@ -750,434 +660,41 @@ def has_usable_invoice_text(
 
 
 # ============================================================
-# TEMPORARY GEMINI ERRORS
+# DOCFLOW LOCAL-ONLY EXTRACTION V2
 # ============================================================
 
 
-def is_temporary_gemini_error(
-    error: Exception,
-) -> bool:
-
-    text = str(error).upper()
-
-    markers = [
-        "429",
-        "500",
-        "502",
-        "503",
-        "504",
-        "RESOURCE_EXHAUSTED",
-        "UNAVAILABLE",
-        "HIGH DEMAND",
-        "OVERLOADED",
-        "TIMEOUT",
-        "DEADLINE_EXCEEDED",
-    ]
-
-    return any(
-        marker in text
-        for marker in markers
-    )
-
-
-# ============================================================
-# PARSE GEMINI RESPONSE
-# ============================================================
-
-
-def parse_gemini_response(
-    response,
-) -> ExtractedData:
-
-    if response is None:
-
-        raise ValueError(
-            "Gemini returned no response."
-        )
-
-    parsed = getattr(
-        response,
-        "parsed",
-        None,
-    )
-
-    if isinstance(
-        parsed,
-        ExtractedData,
-    ):
-
-        return parsed
-
-    if parsed is not None:
-
-        return ExtractedData.model_validate(
-            parsed
-        )
-
-    response_text = getattr(
-        response,
-        "text",
-        None,
-    )
-
-    if response_text:
-
-        return ExtractedData.model_validate_json(
-            response_text
-        )
-
-    raise ValueError(
-        "Gemini returned an empty response."
-    )
-
-
-# ============================================================
-# GEMINI PDF FALLBACK
-#
-# Only called if local parsing fails.
-# ============================================================
-
-
-async def extract_with_gemini_fallback(
-    pdf_bytes: bytes,
-) -> ExtractedData:
-
-    client = get_gemini_client()
-
-    model = os.getenv(
-        "GEMINI_MODEL",
-        "gemini-3.8-flash",
-    )
-
-    pdf_part = types.Part.from_bytes(
-        data=pdf_bytes,
-        mime_type="application/pdf",
-    )
-
-    last_error = None
-
-    # Maximum 2 attempts.
-    #
-    # No long 2s/4s/8s retry chain.
-    for attempt in range(2):
-
+def extract_pdf_layout_locally(pdf_bytes: bytes) -> list[str]:
+    reader = PdfReader(io.BytesIO(pdf_bytes))
+    pages = []
+    for page in reader.pages:
         try:
-
-            print(
-                (
-                    "Gemini fallback attempt "
-                    f"{attempt + 1}/2 "
-                    f"using {model}"
-                )
-            )
-
-            response = await asyncio.to_thread(
-                client.models.generate_content,
-
-                model=model,
-
-                contents=[
-                    pdf_part,
-                    GEMINI_FALLBACK_PROMPT,
-                ],
-
-                config=types.GenerateContentConfig(
-                    response_mime_type=(
-                        "application/json"
-                    ),
-
-                    response_schema=(
-                        ExtractedData
-                    ),
-
-                    temperature=0,
-                ),
-            )
-
-            return parse_gemini_response(
-                response
-            )
-
-        except Exception as exc:
-
-            last_error = exc
-
-            if not is_temporary_gemini_error(
-                exc
-            ):
-
-                raise
-
-            if attempt == 0:
-
-                print(
-                    (
-                        "Gemini temporarily busy. "
-                        "One quick retry..."
-                    )
-                )
-
-                await asyncio.sleep(1)
-
-    print(
-        (
-            "Gemini fallback failed after "
-            f"quick retry: {last_error}"
-        )
-    )
-
-    raise HTTPException(
-        status_code=503,
-        detail=(
-            "Gemini fallback is temporarily busy. "
-            "Please retry this invoice shortly."
-        ),
-    )
+            pages.append(page.extract_text(extraction_mode="layout") or "")
+        except Exception:
+            pages.append("")
+    return pages
 
 
-# ============================================================
-# MAIN SMART EXTRACTION
-#
-# THIS IS THE IMPORTANT PART.
-#
-# 1. pypdf locally
-# 2. local deterministic parser
-# 3. Gemini ONLY when necessary
-# ============================================================
-
-
-async def smart_extract_invoice(
-    pdf_bytes: bytes,
-):
-    # DOCPORT_RESILIENT_LOCAL_FALLBACK_V1
-    #
-    # Production extraction policy:
-    #
-    # 1. Extract PDF text locally.
-    # 2. Parse locally first.
-    # 3. If local result is complete -> return immediately.
-    # 4. If local result is partial but contains products,
-    #    retain it as a safe fallback.
-    # 5. Gemini may improve an incomplete result.
-    # 6. Gemini failure MUST NOT destroy a usable local result.
-
-    # --------------------------------------------------------
-    # STEP 1
-    # Read PDF locally.
-    # --------------------------------------------------------
-
-    invoice_text = await asyncio.to_thread(
-        extract_pdf_text_locally,
-        pdf_bytes,
-    )
-
-    print(
-        (
-            "Local PDF text characters: "
-            f"{len(invoice_text)}"
-        )
-    )
-
-    local_candidate = None
-    local_candidate_usable = False
-
-    # --------------------------------------------------------
-    # STEP 2
-    # Deterministic local parser first.
-    # --------------------------------------------------------
-
-    if has_usable_invoice_text(
-        invoice_text
-    ):
-
-        print(
-            "Trying DocPort local invoice parser..."
-        )
-
-        try:
-
-            local_data = (
-                parse_invoice_locally(
-                    invoice_text
-                )
-            )
-
-            # Validate whatever the deterministic parser found.
-            #
-            # Even when local_result_is_complete() is False,
-            # this may still contain valid invoice/product data
-            # that is better than failing the entire request.
-            try:
-
-                local_candidate = (
-                    ExtractedData.model_validate(
-                        local_data
-                    )
-                )
-
-                local_candidate_usable = (
-                    len(
-                        local_candidate
-                        .product
-                        .line_items
-                    )
-                    > 0
-                )
-
-            except Exception as validation_exc:
-
-                print(
-                    (
-                        "Local parser result could not "
-                        "be validated: "
-                        f"{validation_exc}"
-                    )
-                )
-
-                local_candidate = None
-                local_candidate_usable = False
-
-            if (
-                local_candidate is not None
-                and local_result_is_complete(
-                    local_data
-                )
-            ):
-
-                print(
-                    "========================================"
-                )
-
-                print(
-                    "LOCAL PARSER SUCCESS"
-                )
-
-                print(
-                    "GEMINI NOT USED"
-                )
-
-                print(
-                    "========================================"
-                )
-
-                return (
-                    local_candidate,
-                    invoice_text,
-                    "local_parser",
-                )
-
-            if local_candidate_usable:
-
-                print(
-                    (
-                        "Local parser produced a usable "
-                        "partial invoice with "
-                        f"{len(local_candidate.product.line_items)} "
-                        "product line item(s)."
-                    )
-                )
-
-                print(
-                    (
-                        "Gemini will be attempted only "
-                        "as an enhancement."
-                    )
-                )
-
-            else:
-
-                print(
-                    (
-                        "Local parser did not find enough "
-                        "usable invoice/product data."
-                    )
-                )
-
-        except Exception as exc:
-
-            print(
-                (
-                    "Local parser error: "
-                    f"{exc}"
-                )
-            )
-
+def _extract_invoice_local_only(pdf_bytes: bytes):
+    invoice_text = extract_pdf_text_locally(pdf_bytes)
+    if not invoice_text.strip():
+        raise HTTPException(status_code=422, detail="No readable text found in the PDF. Please upload a text-based commercial invoice.")
+    # Keep the fast path and its original output unchanged.
+    original = parse_invoice_locally(invoice_text)
+    if known_complete(invoice_text, original):
+        data = original
     else:
+        data = recover_invoice(invoice_text, extract_pdf_layout_locally(pdf_bytes), base=original)
+    candidate = ExtractedData.model_validate(data)
+    if not candidate.product.line_items:
+        raise HTTPException(status_code=422, detail="No reliable product rows could be extracted locally. Check that the PDF is a readable commercial invoice with identifiable product descriptions.")
+    mode = "local_parser" if known_complete(invoice_text, original) and data == original else "local_parser_partial"
+    print("DOCFLOW LOCAL EXTRACTION:", mode, "products:", len(candidate.product.line_items))
+    return candidate, invoice_text, mode
 
-        print(
-            (
-                "PDF text is missing or "
-                "not readable enough locally."
-            )
-        )
 
-    # --------------------------------------------------------
-    # STEP 3
-    # Gemini fallback/enhancement.
-    # --------------------------------------------------------
-
-    print(
-        "Using Gemini PDF fallback..."
-    )
-
-    try:
-
-        extracted = (
-            await extract_with_gemini_fallback(
-                pdf_bytes
-            )
-        )
-
-        return (
-            extracted,
-            invoice_text,
-            "gemini_pdf_fallback",
-        )
-
-    except Exception as exc:
-
-        # CRITICAL PRODUCTION SAFETY:
-        #
-        # If the deterministic parser already produced real
-        # product data, Gemini quota/rate-limit/configuration
-        # problems must not make the whole website fail.
-
-        if (
-            local_candidate is not None
-            and local_candidate_usable
-        ):
-
-            print(
-                "========================================"
-            )
-
-            print(
-                (
-                    "GEMINI UNAVAILABLE - "
-                    "USING LOCAL PARSER RESULT"
-                )
-            )
-
-            print(
-                (
-                    "Gemini error: "
-                    f"{exc}"
-                )
-            )
-
-            print(
-                "========================================"
-            )
-
-            return (
-                local_candidate,
-                invoice_text,
-                "local_parser_partial",
-            )
-
-        # No usable local products existed.
-        # In this specific case Gemini genuinely was required.
-        raise
+async def smart_extract_invoice(pdf_bytes: bytes):
+    return await asyncio.to_thread(_extract_invoice_local_only, pdf_bytes)
 
 
 # ============================================================
@@ -1338,23 +855,15 @@ def api_home():
         "status": "online",
         "version": "3.0.0",
 
-        "gemini_configured": bool(
-            os.getenv(
-                "GEMINI_API_KEY"
-            )
-        ),
-
-        "gemini_model": os.getenv(
-            "GEMINI_MODEL",
-            "gemini-3.8-flash",
-        ),
+        "gemini_configured": False,
+        "gemini_model": None,
 
         "primary_extraction": (
             "local_parser"
         ),
 
         "fallback_extraction": (
-            "gemini_pdf"
+            "local_layout_parser"
         ),
     }
 
