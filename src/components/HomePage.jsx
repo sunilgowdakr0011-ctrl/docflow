@@ -378,7 +378,7 @@ export default function HomePage({
             <div className="df3-nav">
               <div className="df3-brand">
                 <div className="df3-logo" aria-hidden="true"><svg width="27" height="27" viewBox="0 0 28 28" fill="none"><path d="M6 3.5h10l6 6V24H6zM16 3.5v6h6M10 14h8M10 18h8M14 14v7" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" strokeLinecap="round"/></svg></div>
-                <div><strong>DocFlow</strong><small>Invoice-to-Export Documentation</small></div>
+                <div><strong>SK AIR SHAFT</strong><small>Invoice-to-Export Documentation</small></div>
               </div>
               {onLogout && <button type="button" className="df3-logout" onClick={onLogout} disabled={logoutBusy || processing}>{logoutBusy ? 'Logging out...' : 'Logout'}</button>}
             </div>

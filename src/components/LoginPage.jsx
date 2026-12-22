@@ -187,7 +187,7 @@ export default function LoginPage({
 `}</style>
 
 
-      <aside className="docflowLoginVisual" aria-label="DocFlow introduction">
+      <aside className="docflowLoginVisual" aria-label="SK AIR SHAFT introduction">
         <div className="docflowLoginKicker">Intelligent document automation</div>
         <div className="docflowLoginHeadline">Documents.<span>Simplified.</span></div>
         <p className="docflowLoginCopy">Turn commercial invoices into structured export documentation, with a familiar Excel workflow.</p>
@@ -230,7 +230,7 @@ export default function LoginPage({
             className="doclensLoginBrandText"
           >
             <strong>
-              DocFlow
+              SK AIR SHAFT
             </strong>
 
             <span>
@@ -262,7 +262,7 @@ export default function LoginPage({
                 <p
                   className="doclensLoginIntro"
                 >
-                  Enter your authorized DocFlow
+                  Enter your authorized SK AIR SHAFT
                   credentials to continue.
                 </p>
 
